@@ -122,29 +122,33 @@ class StatusInfo:
         return {"val": _values, "unit": "json"}
 
     @staticmethod
-    def _is_installed(command: str) -> bool:
-        """Whether the program that a command line starts with can be found."""
-        program, *_ = shlex.split(command, posix=os.name != "nt")
+    def _was_found(command: str, exit_status: Optional[int]) -> bool:
+        """Whether the shell found the program of a command line that it has run."""
+        if os.name != "nt":
+            return exit_status is None or os.waitstatus_to_exitcode(exit_status) != 127
+        # The Windows shell has no exit status of its own for this
+        program, *_ = shlex.split(os.path.expandvars(command), posix=False)
         return shutil.which(program.strip('"')) is not None
 
     @staticmethod
     def _network_speed(direction: str, *, other_direction: str) -> Optional[dict]:
         """The speed that speedtest prints for one direction, or None if it prints none."""
-        not_installed = {"val": float(0), "unit": "not installed"}
-        # Looked up first: `os.popen` runs a shell, and does not raise when that finds no
-        # such command
-        if not StatusInfo._is_installed(StatusInfo.SPEEDTEST_CMD):
-            return not_installed
+        command = StatusInfo.SPEEDTEST_CMD
         try:
-            with os.popen(
-                f"{StatusInfo.SPEEDTEST_CMD} --no-{other_direction} --simple "
-            ) as speedtest_output:
-                for line in speedtest_output:
-                    label, value, unit = line.split()
-                    if direction in label.lower():
-                        return {"val": float(value), "unit": unit}
+            output = os.popen(f"{command} --no-{other_direction} --simple ")
+            try:
+                lines = output.read().splitlines()
+            finally:
+                exit_status = output.close()
+            for line in lines:
+                label, value, unit = line.split()
+                if direction in label.lower():
+                    return {"val": float(value), "unit": unit}
+            if StatusInfo._was_found(command, exit_status):
+                return None
         except Exception as ex:
-            return not_installed
+            pass
+        return {"val": float(0), "unit": "not installed"}
 
     @staticmethod
     def network_download_speed() -> Optional[dict]:
@@ -153,7 +157,7 @@ class StatusInfo:
             It requires speedtest python  system app to be installed.
 
             WARNING: The method is very slow
-        :return: the unit is "not installed" when speedtest is not
+        :return: the unit is "not installed" when the speedtest command is not found
         """
         return StatusInfo._network_speed("download", other_direction="upload")
 
@@ -164,7 +168,7 @@ class StatusInfo:
             It requires speedtest python  system app to be installed.
 
             WARNING: The method is very slow
-        :return: the unit is "not installed" when speedtest is not
+        :return: the unit is "not installed" when the speedtest command is not found
         """
         return StatusInfo._network_speed("upload", other_direction="download")
 
@@ -324,8 +328,10 @@ class StatusInfoReader(SourceReader, threading.Thread):
 
         :return: (index, timestamp, character)
         """
-        if self._data:
+        try:
             return self._data.popleft()
+        except IndexError:
+            return None
 
     def close(self):
         self._stop_event.set()

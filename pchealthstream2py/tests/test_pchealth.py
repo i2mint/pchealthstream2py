@@ -1,5 +1,6 @@
 """The speed figures with a pretended speedtest, and the reader's wait and queue."""
 
+import os
 import sys
 import threading
 
@@ -42,6 +43,20 @@ def test_speeds_say_when_speedtest_is_not_installed(monkeypatch):
     not_installed = {"val": 0.0, "unit": "not installed"}
     assert StatusInfo.network_download_speed() == not_installed
     assert StatusInfo.network_upload_speed() == not_installed
+
+
+@pytest.mark.parametrize("variable", ["SPEEDTEST_PLACE", "HOME"])
+def test_the_command_may_be_anything_that_the_shell_runs(
+    speedtest, tmp_path, monkeypatch, variable
+):
+    speedtest(SPEEDTEST)
+    monkeypatch.setenv(variable, sys.executable)
+    place = {"HOME": "~"}.get(variable, f"${variable}")
+    if os.name == "nt":
+        place = f"%{variable}%"
+    script = tmp_path / "speed test.py"
+    monkeypatch.setattr(StatusInfo, "SPEEDTEST_CMD", f'{place} "{script}"')
+    assert StatusInfo.network_download_speed() == {"val": 93.25, "unit": "Mbit/s"}
 
 
 def test_a_speedtest_that_prints_nothing_is_not_called_missing(speedtest):
