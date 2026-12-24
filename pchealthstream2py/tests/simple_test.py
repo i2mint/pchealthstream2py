@@ -76,7 +76,7 @@ def test_reader_can_be_reopened():
     for _ in range(3):
         with reader:
             time.sleep(10 * read_interval_ms / 1000)
-        counts.append(reader._data.len())
+        counts.append(len(reader._data))
 
     assert all(count > 0 for count in counts), counts
     # One producer per cycle, not one more on every cycle. A leaked producer
