@@ -7,6 +7,8 @@ To get network upload and download speeds, speedtest-cli app should be installed
 #!/usr/bin/env python
 import operator
 import os
+import shlex
+import shutil
 import threading
 import time
 from collections import deque
@@ -25,6 +27,8 @@ DFLT_STATUS_INFO_READ_INTERVAL = 1000  # in ms
 # How long `StatusInfoReader.open()` waits for the previous run's worker thread
 # to stop before starting a new one. `None` means wait for as long as it takes.
 DFLT_REOPEN_TIMEOUT_S = None
+# How many readings wait to be read, at most. When nobody reads, the oldest go first.
+_MAX_WAITING_READINGS = 10_000
 
 
 class StatusInfo:
@@ -118,44 +122,51 @@ class StatusInfo:
         return {"val": _values, "unit": "json"}
 
     @staticmethod
+    def _is_installed(command: str) -> bool:
+        """Whether the program that a command line starts with can be found."""
+        program, *_ = shlex.split(command, posix=os.name != "nt")
+        return shutil.which(program.strip('"')) is not None
+
+    @staticmethod
+    def _network_speed(direction: str, *, other_direction: str) -> Optional[dict]:
+        """The speed that speedtest prints for one direction, or None if it prints none."""
+        not_installed = {"val": float(0), "unit": "not installed"}
+        # Looked up first: `os.popen` runs a shell, and does not raise when that finds no
+        # such command
+        if not StatusInfo._is_installed(StatusInfo.SPEEDTEST_CMD):
+            return not_installed
+        try:
+            with os.popen(
+                f"{StatusInfo.SPEEDTEST_CMD} --no-{other_direction} --simple "
+            ) as speedtest_output:
+                for line in speedtest_output:
+                    label, value, unit = line.split()
+                    if direction in label.lower():
+                        return {"val": float(value), "unit": unit}
+        except Exception as ex:
+            return not_installed
+
+    @staticmethod
     def network_download_speed() -> Optional[dict]:
         """
             Method to get download speed by testing real network speed.
             It requires speedtest python  system app to be installed.
 
             WARNING: The method is very slow
-        :return:
+        :return: the unit is "not installed" when speedtest is not
         """
-        try:
-            with os.popen(
-                StatusInfo.SPEEDTEST_CMD + " --no-upload --simple "
-            ) as speedtest_output:
-                for line in speedtest_output:
-                    label, value, unit = line.split()
-                    if "download" in label.lower():
-                        return {"val": float(value), "unit": unit}
-        except Exception as ex:
-            return {"val": float(0), "unit": "not installed"}
+        return StatusInfo._network_speed("download", other_direction="upload")
 
     @staticmethod
-    def network_upload_speed() -> dict:
+    def network_upload_speed() -> Optional[dict]:
         """
             Method to get upload speed by testing real network speed.
             It requires speedtest python  system app to be installed.
 
             WARNING: The method is very slow
-        :return:
+        :return: the unit is "not installed" when speedtest is not
         """
-        try:
-            with os.popen(
-                StatusInfo.SPEEDTEST_CMD + " --no-download --simple "
-            ) as speedtest_output:
-                for line in speedtest_output:
-                    label, value, unit = line.split()
-                    if "upload" in label.lower():
-                        return {"val": float(value), "unit": unit}
-        except Exception as ex:
-            return {"val": float(0), "unit": "not installed"}
+        return StatusInfo._network_speed("upload", other_direction="download")
 
     @staticmethod
     def all(
@@ -197,33 +208,6 @@ class StatusInfo:
 _ITEMGETTER_0 = operator.itemgetter(0)
 
 
-class SyncQueue:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.queue = deque()
-
-    def len(self):
-        with self.lock:
-            return len(self.queue)
-
-    def popleft(self):
-        with self.lock:
-            return self.queue.popleft()
-
-    def popleft_no_block(self):
-        with self.lock:
-            if len(self.queue):
-                return self.queue.popleft()
-
-    def clear(self):
-        with self.lock:
-            return self.queue.clear()
-
-    def append(self, item):
-        with self.lock:
-            return self.queue.append(item)
-
-
 class StatusInfoReader(SourceReader, threading.Thread):
     def __init__(
         self,
@@ -244,7 +228,7 @@ class StatusInfoReader(SourceReader, threading.Thread):
         # Per-instance state. These used to be *class* attributes, which meant
         # every StatusInfoReader shared one queue and one stop flag.
         self._index: int = 0
-        self._data: SyncQueue = SyncQueue()
+        self._data: deque = deque(maxlen=_MAX_WAITING_READINGS)
         self._bt: Optional[int] = None
         # Deliberately NOT named `_stop`: `threading.Thread._stop` is a method
         # CPython calls internally (from `_wait_for_tstate_lock`, reached via
@@ -276,7 +260,7 @@ class StatusInfoReader(SourceReader, threading.Thread):
         """Signal and wait for the worker started by an earlier `open()`, if any.
 
         Waiting is required, not cosmetic: `open()` clears the stop flag, and a
-        previous worker still inside its `time.sleep` would never observe the
+        previous worker still busy with a reading would never observe the
         stop, leaving two threads appending to the same queue.
         """
         worker = self._worker
@@ -340,7 +324,8 @@ class StatusInfoReader(SourceReader, threading.Thread):
 
         :return: (index, timestamp, character)
         """
-        return self._data.popleft_no_block()
+        if self._data:
+            return self._data.popleft()
 
     def close(self):
         self._stop_event.set()
@@ -371,7 +356,7 @@ class StatusInfoReader(SourceReader, threading.Thread):
                 )  # (index, timestamp, character)
                 self._index += 1
                 if self.read_interval_ms > 0:
-                    time.sleep(self.read_interval_ms / 1000)
+                    self._stop_event.wait(self.read_interval_ms / 1000)
 
         except Exception:
             self.close()
