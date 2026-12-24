@@ -2,7 +2,6 @@
 
 > stream2py interface to pc health
 
-
 ## Pages in this subsection
 
 - [pchealthstream2py](pchealthstream2py.html.md): Getting streams of PC stats

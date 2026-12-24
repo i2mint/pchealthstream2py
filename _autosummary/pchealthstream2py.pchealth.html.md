@@ -10,7 +10,7 @@ To get network upload and download speeds, speedtest-cli app should be installed
 |--------------------------------------------------------------------------------------------|----|
 | [`StatusInfoReader`](#pchealthstream2py.pchealth.StatusInfoReader)([read_interval_ms, ...]) |    |
 
-### *class* pchealthstream2py.pchealth.StatusInfoReader(read_interval_ms=1000, include_network_download_speed=False, include_network_upload_speed=False, , reopen_timeout_s=None)
+### *class* pchealthstream2py.pchealth.StatusInfoReader(read_interval_ms=1000, include_network_download_speed=False, include_network_upload_speed=False, `*`, reopen_timeout_s=None)
 
 Bases: `SourceReader`, [`Thread`](https://docs.python.org/3/library/threading.html#threading.Thread)
 
